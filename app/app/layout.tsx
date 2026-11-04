@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import {  JetBrains_Mono } from "next/font/google";
+import {  JetBrains_Mono, Inter } from "next/font/google";
 import "./globals.css";
 import { Providers } from "./providers";
 import { SessionGaurd } from "@/components/SessionGaurd";
@@ -9,6 +9,11 @@ const jetbrainsMono = JetBrains_Mono({
   variable: "--font-jetbrains",
   weight: ["400", "500"],
 });
+
+const inter = Inter({ 
+  subsets: ['latin'],
+  preload: false  // add this
+})
 
 export const metadata: Metadata = {
   title: "EduPilot — Student Success AI Copilot",
