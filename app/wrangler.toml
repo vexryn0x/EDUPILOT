@@ -5,5 +5,5 @@ compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = ".open-next"
 
 NEXT_PUBLIC_SUPABASE_URL = "https://hsatvhzaxqjjrvdfgwvk.supabase.co"
-NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_6HaqLAGzqF7G9DVTcEI_Bg_SOurVmM1
+NEXT_PUBLIC_SUPABASE_ANON_KEY="sb_publishable_6HaqLAGzqF7G9DVTcEI_Bg_SOurVmM1"
 NEXT_PUBLIC_API_URL = "https://api.devedupilot.xyz"
