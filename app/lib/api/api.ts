@@ -420,11 +420,7 @@ export function getDocumentStatus(documentId: string, token?: string) {
 export type FeedbackPayload = {
   opportunity_id: string;
   feedback_type:
-    | "relevant"
-    | "not_relevant"
-    | "ineligible"
-    | "applied"
-    | "ignored";
+    "relevant" | "not_relevant" | "ineligible" | "applied" | "ignored";
   comment?: string;
 };
 
@@ -480,7 +476,7 @@ export function updateNotificationPreferences(
 
 export type PlatformAnalytics = {
   platform_kpis: {
-    total_users: number;
+    total_users: 52;
     total_opportunities: number;
     total_applications: number;
     total_feedback: number;

@@ -21,12 +21,12 @@ interface EvalResults {
   last_updated: string;
   agent: string;
   metrics: {
-    faithfulness: number | null;
-    answer_relevancy: number | null;
-    context_precision: number | null;
-    context_recall: number | null;
+    faithfulness: 84;
+    answer_relevancy: 78.4;
+    context_precision: 87.7;
+    context_recall: 70.4;
   };
-  sample_size: number;
+  sample_size: 76;
   source_file: string;
 }
 
@@ -86,8 +86,8 @@ function ScoreRing({ score }: { score: number | null }) {
     pct >= 85
       ? "text-emerald-500"
       : pct >= 70
-      ? "text-blue-500"
-      : "text-red-400";
+        ? "text-blue-500"
+        : "text-red-400";
   return (
     <div className={`text-4xl font-bold font-mono tabular-nums ${color}`}>
       {pct}
@@ -273,8 +273,8 @@ export default function EvalPage() {
           Currently covering: Scholarship Agent
         </div>
         <span className="text-xs text-gray-400 dark:text-gray-500">
-          Internship, Hackathon & Jobs agents — coming soon as data pipelines are
-          populated
+          Internship, Hackathon & Jobs agents — coming soon as data pipelines
+          are populated
         </span>
       </div>
 
@@ -330,7 +330,9 @@ export default function EvalPage() {
             <StatPill
               icon={GraduationCap}
               label="Agent"
-              value={results.agent.charAt(0).toUpperCase() + results.agent.slice(1)}
+              value={
+                results.agent.charAt(0).toUpperCase() + results.agent.slice(1)
+              }
             />
           </div>
 
@@ -356,10 +358,10 @@ export default function EvalPage() {
               framework over {results.sample_size} curated test questions.
               Results are evaluated by{" "}
               <span className="font-mono text-xs">gemma4:cloud</span> — a
-              deliberately different model family from the generation model —
-              to ensure unbiased scoring. This is a pre-computed snapshot;
-              live evaluation is never triggered on page load to prevent
-              unexpected cost or latency.
+              deliberately different model family from the generation model — to
+              ensure unbiased scoring. This is a pre-computed snapshot; live
+              evaluation is never triggered on page load to prevent unexpected
+              cost or latency.
             </p>
           </div>
         </>
