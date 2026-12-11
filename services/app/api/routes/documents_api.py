@@ -18,6 +18,7 @@ from app.db.session import get_db
 from app.db.models import Document, Application
 from app.security.document_store import DocumentStore
 from app.verification.engine import AutoVerificationEngine
+from app.verification.ocr_service import DocumentReadError, OCRUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,8 @@ async def upload_and_verify_document(
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Empty file contents")
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File is too large (max 10 MB).")
         
     doc_id = f"doc-{uuid.uuid4().hex[:12]}"
     
@@ -48,12 +51,21 @@ async def upload_and_verify_document(
     
     # 2. Run Auto-Verification Engine
     engine = AutoVerificationEngine(db)
-    verification_res = await engine.verify_document(
-        user_id=user_id,
-        document_type=document_type,
-        image_bytes=content,
-        application_id=application_id
-    )
+    try:
+        verification_res = await engine.verify_document(
+            user_id=user_id,
+            document_type=document_type,
+            image_bytes=content,
+            application_id=application_id
+        )
+    except DocumentReadError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except OCRUnavailableError as e:
+        logger.error(f"OCR engine unavailable: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
+    except RuntimeError as e:
+        logger.exception("OCR failed")
+        raise HTTPException(status_code=500, detail="Text extraction failed. Please try another image.")
     
     # 3. Store Document metadata entry in DB
     doc_record = Document(
@@ -64,6 +76,7 @@ async def upload_and_verify_document(
         encryption_key_id=f"kdf-{doc_id}",
         verification_status=verification_res.get('verification_status', 'pending'),
         extracted_fields=verification_res.get('extracted_fields'),
+        field_confidences=verification_res.get('field_confidences'),
         overall_confidence=verification_res.get('confidence_score', 0.0),
         gov_verification_status='verified' if verification_res.get('gov_api_verified') else 'not_verified',
         created_at=datetime.utcnow()
@@ -77,6 +90,8 @@ async def upload_and_verify_document(
         "verification_status": doc_record.verification_status,
         "extracted_fields": doc_record.extracted_fields,
         "confidence_score": doc_record.overall_confidence,
+        "message": verification_res.get('message'),
+        "missing_fields": verification_res.get('missing_fields', []),
         "uploaded_at": doc_record.created_at.isoformat()
     }
 

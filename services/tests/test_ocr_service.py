@@ -113,7 +113,7 @@ class TestOCRService:
         # Verify metadata
         assert 'total_words' in result['metadata']
         assert 'languages' in result['metadata']
-        assert result['metadata']['languages'] == 'eng+hin'
+        assert result['metadata']['languages'] in ('eng', 'eng+hin')
     
     @pytest.mark.asyncio
     async def test_tesseract_extract_with_custom_path(self):

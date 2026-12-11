@@ -294,7 +294,15 @@ export default function DocumentUpload({ userId, userEmail, token }: Props) {
             Verification Results
           </p>
           {uploaded.map((doc) => (
-            <DocumentCard key={doc.document_id} doc={doc} />
+            <DocumentCard
+              key={doc.document_id}
+              doc={doc}
+              onReupload={() => {
+                setDocType(doc.document_type);
+                setError(null);
+                fileInputRef.current?.click();
+              }}
+            />
           ))}
         </div>
       )}
@@ -302,7 +310,13 @@ export default function DocumentUpload({ userId, userEmail, token }: Props) {
   );
 }
 
-function DocumentCard({ doc }: { doc: DocumentStatus }) {
+function DocumentCard({
+  doc,
+  onReupload,
+}: {
+  doc: DocumentStatus;
+  onReupload: () => void;
+}) {
   const status =
     STATUS_CONFIG[doc.verification_status] || STATUS_CONFIG.pending;
   const fields = doc.extracted_fields
@@ -316,7 +330,7 @@ function DocumentCard({ doc }: { doc: DocumentStatus }) {
           <FileText size={16} className="text-[#0C65D2]" />
           <div>
             <p className="font-mono text-[13px] font-bold text-gray-900 dark:text-[#F0F4FF] uppercase transition-all duration-500">
-              {doc.document_type.replace("_", " ")}
+              {doc.document_type.replace(/_/g, " ")}
             </p>
             <p className="font-mono text-[10px] text-gray-400">
               {doc.document_id}
@@ -356,16 +370,39 @@ function DocumentCard({ doc }: { doc: DocumentStatus }) {
               <p className="font-mono text-[10px] text-gray-400 uppercase">
                 {key.replace(/_/g, " ")}
               </p>
-              <p className="font-mono text-[12px] text-gray-800 dark:text-[#F0F4FF] truncate transition-all duration-500">
-                {String(value)}
+              <p
+                className={`font-mono text-[12px] truncate transition-all duration-500 ${
+                  value === null || value === undefined || value === ""
+                    ? "text-gray-400 italic"
+                    : "text-gray-800 dark:text-[#F0F4FF]"
+                }`}
+              >
+                {value === null || value === undefined || value === ""
+                  ? "Not detected"
+                  : String(value)}
               </p>
             </div>
           ))}
         </div>
       )}
 
+      {doc.message && (
+        <div
+          className={`flex items-start gap-2 font-mono text-[11px] ${
+            doc.verification_status === "rejected"
+              ? "text-red-500"
+              : "text-amber-500"
+          }`}
+        >
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+          <span>{doc.message}</span>
+        </div>
+      )}
+
       {doc.verification_status === "rejected" && (
-        <button className="flex items-center gap-1.5 px-3 py-1.5 border border-red-500/30 text-red-500 font-mono text-[11px] hover:bg-red-500/5 w-fit transition-all">
+        <button
+          onClick={onReupload}
+          className="flex items-center gap-1.5 px-3 py-1.5 border border-red-500/30 text-red-500 font-mono text-[11px] hover:bg-red-500/5 w-fit transition-all">
           <RefreshCw size={12} /> Re-upload Document
         </button>
       )}

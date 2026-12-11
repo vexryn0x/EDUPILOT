@@ -11,14 +11,57 @@ Supports Requirements:
 """
 
 import io
+import os
+import shutil
 import asyncio
 import logging
-from typing import Dict, Any, List, Optional
+from functools import lru_cache
+from typing import Dict, Any, List, Optional, Tuple
 from enum import Enum
-from PIL import Image
+from PIL import Image, ImageOps
 import pytesseract
 
 logger = logging.getLogger(__name__)
+
+# Common Tesseract install locations on Windows (UB Mannheim installer)
+_WINDOWS_TESSERACT_PATHS = [
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe"),
+]
+
+
+class DocumentReadError(ValueError):
+    """Raised when the uploaded file cannot be read (corrupt, unsupported,
+    password-protected PDF, ...). The message is safe to show to the user."""
+
+
+class OCRUnavailableError(RuntimeError):
+    """Raised when no OCR engine is installed on the server."""
+
+
+def _resolve_tesseract_cmd(explicit: Optional[str]) -> Optional[str]:
+    """Find the tesseract executable: explicit setting -> PATH -> Windows defaults."""
+    candidates = [explicit, os.getenv("TESSERACT_CMD")]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    on_path = shutil.which("tesseract")
+    if on_path:
+        return on_path
+    for c in _WINDOWS_TESSERACT_PATHS:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+@lru_cache(maxsize=4)
+def _available_tesseract_langs(cmd: str) -> Tuple[str, ...]:
+    try:
+        return tuple(pytesseract.get_languages(config=""))
+    except Exception as e:  # pragma: no cover - depends on system install
+        logger.warning(f"Could not list Tesseract languages: {e}")
+        return ("eng",)
 
 
 class OCRProvider(str, Enum):
@@ -66,9 +109,11 @@ class OCRService:
     def _init_client(self):
         """Initialize the OCR provider client"""
         if self.provider == OCRProvider.TESSERACT:
-            # Configure Tesseract if custom path provided
-            if self.tesseract_cmd:
-                pytesseract.pytesseract.tesseract_cmd = self.tesseract_cmd
+            # Configure Tesseract: explicit path, PATH, or default Windows install dir
+            resolved = _resolve_tesseract_cmd(self.tesseract_cmd)
+            self._tesseract_path = resolved
+            if resolved:
+                pytesseract.pytesseract.tesseract_cmd = resolved
         elif self.provider == OCRProvider.AWS_TEXTRACT:
             # AWS Textract client will be initialized on-demand
             self._textract_client = None
@@ -122,71 +167,185 @@ class OCRService:
                 image_data
             )
             return result
+        except (DocumentReadError, OCRUnavailableError):
+            raise
         except Exception as e:
             raise RuntimeError(f"Tesseract OCR extraction failed: {str(e)}")
     
-    def _run_tesseract(self, image_data: bytes) -> Dict[str, Any]:
-        """Run Tesseract OCR (blocking operation)
-        
-        This method performs the actual Tesseract extraction. It's designed
-        to be run in a thread pool executor to avoid blocking the event loop.
-        
-        Args:
-            image_data: Raw bytes of the document image
-        
-        Returns:
-            Dict with extracted text and confidence scores
+    # ------------------------------------------------------------------ #
+    # Input handling: PDFs and images
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _is_pdf(data: bytes) -> bool:
+        return data[:1024].lstrip().startswith(b"%PDF")
+
+    def _load_pages(self, image_data: bytes) -> Tuple[str, List[Image.Image]]:
+        """Return (embedded_text, page_images) for the upload.
+
+        * PDFs with a text layer (e.g. e-Aadhaar, digitally issued certificates)
+          return their embedded text directly - no OCR needed.
+        * Scanned PDFs are rendered to images for OCR.
+        * PNG/JPG are opened with PIL.
         """
+        if self._is_pdf(image_data):
+            try:
+                import pdfplumber
+            except ImportError as e:
+                raise DocumentReadError("PDF support is not installed on the server (pip install pdfplumber).") from e
+            try:
+                pdf = pdfplumber.open(io.BytesIO(image_data))
+            except Exception as e:
+                msg = (repr(e) + " " + repr(getattr(e, "args", ""))).lower()
+                if "password" in msg or "encrypt" in msg:
+                    raise DocumentReadError(
+                        "This PDF is password-protected (e-Aadhaar PDFs are). "
+                        "Please upload an unlocked PDF or a photo/screenshot (PNG/JPG) of the document."
+                    ) from e
+                raise DocumentReadError("Could not open the PDF file. It may be corrupted.") from e
+            texts, images = [], []
+            with pdf:
+                for page in pdf.pages[:5]:  # documents are short; cap work
+                    texts.append(page.extract_text() or "")
+                    images.append(page.to_image(resolution=300).original.convert("RGB"))
+            return "\n".join(texts).strip(), images
+
         try:
-            # Open image from bytes
-            image = Image.open(io.BytesIO(image_data))
-            
-            # Extract text with English and Hindi language support
-            text = pytesseract.image_to_string(image, lang='eng+hin')
-            
-            # Get detailed word-level data including confidence scores
-            data = pytesseract.image_to_data(image, lang='eng+hin', output_type=pytesseract.Output.DICT)
-            
-            # Calculate confidence scores
-            word_confidences = []
-            for i, conf in enumerate(data['conf']):
-                # Filter out invalid confidence values (-1 means no text detected)
-                if conf != -1:
-                    # Tesseract confidence is 0-100, normalize to 0.0-1.0
-                    word_confidences.append(conf / 100.0)
-            
-            # Calculate overall confidence as average of valid word confidences
-            overall_confidence = (
-                sum(word_confidences) / len(word_confidences) 
-                if word_confidences 
-                else 0.0
-            )
-            
-            return {
-                'text': text.strip(),
-                'confidence': overall_confidence,
-                'word_confidences': word_confidences,
-                'provider': OCRProvider.TESSERACT,
-                'metadata': {
-                    'total_words': len([w for w in data['text'] if w.strip()]),
-                    'languages': 'eng+hin'
-                }
-            }
+            img = Image.open(io.BytesIO(image_data))
+            img.load()
         except Exception as e:
-            # Fallback for environments without native Tesseract binary installed
-            logger.warning(f"Tesseract executable not found or failed, using fallback OCR extraction: {e}")
+            raise DocumentReadError("Unsupported or corrupted file. Please upload a PDF, PNG or JPG.") from e
+        return "", [img]
+
+    @staticmethod
+    def _preprocess(img: Image.Image) -> Image.Image:
+        """Light clean-up that noticeably improves Tesseract on phone photos."""
+        img = ImageOps.exif_transpose(img)  # respect phone rotation
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        gray = ImageOps.grayscale(img)
+        # Tesseract works best around 300 DPI; upscale small screenshots/photos
+        w, h = gray.size
+        if w < 1600:
+            scale = 1600 / float(w)
+            gray = gray.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+        return ImageOps.autocontrast(gray)
+
+    def _tesseract_lang(self) -> str:
+        langs = _available_tesseract_langs(self._tesseract_path or "tesseract")
+        return "eng+hin" if "hin" in langs else "eng"
+
+    def _ocr_image_tesseract(self, img: Image.Image, lang: str) -> Tuple[str, List[float]]:
+        text = pytesseract.image_to_string(img, lang=lang, config="--psm 3")
+        data = pytesseract.image_to_data(img, lang=lang, config="--psm 3",
+                                         output_type=pytesseract.Output.DICT)
+        confs = []
+        for word, conf in zip(data["text"], data["conf"]):
+            try:
+                c = float(conf)
+            except (TypeError, ValueError):
+                continue
+            if c >= 0 and str(word).strip():
+                confs.append(c / 100.0)
+        return text, confs
+
+    @staticmethod
+    def _ocr_image_rapidocr(img: Image.Image) -> Tuple[str, List[float]]:
+        """Pure-pip fallback engine (pip install rapidocr-onnxruntime)."""
+        import numpy as np
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+        engine = RapidOCR()
+        result, _ = engine(np.array(img.convert("RGB")))
+        lines, confs = [], []
+        for _box, txt, score in (result or []):
+            lines.append(txt)
+            confs.append(float(score))
+        return "\n".join(lines), confs
+
+    def _run_tesseract(self, image_data: bytes) -> Dict[str, Any]:
+        """Run OCR (blocking). Designed to be called in a thread pool.
+
+        Order of preference:
+          1. Embedded PDF text layer (exact, confidence 0.99)
+          2. Tesseract (eng+hin if the Hindi pack is installed, else eng)
+          3. RapidOCR, if installed (useful on Windows without Tesseract)
+        Raises DocumentReadError / OCRUnavailableError instead of returning
+        fake text, so the user gets a clear reason when something is wrong.
+        """
+        embedded_text, pages = self._load_pages(image_data)
+
+        # 1. Digital PDFs: the text layer is exact
+        if len(embedded_text) >= 20:
+            words = [w for w in embedded_text.split() if w.strip()]
             return {
-                'text': "Sample Document Text\nName: Test User",
-                'confidence': 0.95,
-                'word_confidences': [0.95, 0.95, 0.95, 0.95],
+                'text': embedded_text,
+                'confidence': 0.99,
+                'word_confidences': [0.99] * len(words),
                 'provider': OCRProvider.TESSERACT,
-                'metadata': {
-                    'total_words': 4,
-                    'languages': 'eng+hin',
-                    'fallback': True
-                }
+                'metadata': {'total_words': len(words), 'languages': 'pdf_text_layer', 'source': 'pdf_text'}
             }
-    
+
+        processed = [self._preprocess(p) for p in pages]
+        texts: List[str] = []
+        word_confidences: List[float] = []
+        engine_used = None
+        lang = None
+
+        # 2. Tesseract
+        if self._tesseract_path:
+            lang = self._tesseract_lang()
+            try:
+                for img in processed:
+                    t, c = self._ocr_image_tesseract(img, lang)
+                    texts.append(t)
+                    word_confidences.extend(c)
+                engine_used = "tesseract"
+            except pytesseract.TesseractNotFoundError:
+                texts, word_confidences = [], []
+            except pytesseract.TesseractError as e:
+                logger.warning(f"Tesseract failed with lang={lang}: {e}; retrying with eng")
+                texts, word_confidences, lang = [], [], "eng"
+                for img in processed:
+                    t, c = self._ocr_image_tesseract(img, lang)
+                    texts.append(t)
+                    word_confidences.extend(c)
+                engine_used = "tesseract"
+
+        # 3. RapidOCR fallback
+        if engine_used is None:
+            try:
+                for img in processed:
+                    t, c = self._ocr_image_rapidocr(img)
+                    texts.append(t)
+                    word_confidences.extend(c)
+                engine_used = "rapidocr"
+                lang = "eng"
+            except ImportError:
+                raise OCRUnavailableError(
+                    "No OCR engine is installed on the server. Install Tesseract "
+                    "(https://github.com/UB-Mannheim/tesseract/wiki on Windows, "
+                    "'apt install tesseract-ocr tesseract-ocr-hin' on Linux) or "
+                    "run 'pip install rapidocr-onnxruntime'."
+                )
+
+        text = "\n".join(texts).strip()
+        if embedded_text:
+            text = (embedded_text + "\n" + text).strip()
+        overall_confidence = (
+            sum(word_confidences) / len(word_confidences) if word_confidences else 0.0
+        )
+        return {
+            'text': text,
+            'confidence': overall_confidence,
+            'word_confidences': word_confidences,
+            'provider': OCRProvider.TESSERACT,
+            'metadata': {
+                'total_words': len([w for w in text.split() if w.strip()]),
+                'languages': lang or 'eng',
+                'engine': engine_used,
+                'pages': len(pages),
+            }
+        }
+
     async def _textract_extract(self, image_data: bytes) -> Dict[str, Any]:
         """Use AWS Textract for text extraction
         

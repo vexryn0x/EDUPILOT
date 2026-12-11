@@ -26,11 +26,17 @@ class GovAPIService:
     def __init__(self, db_session: Session):
         self.db = db_session
 
-    def verify_consent(self, user_id: str, consent_type: str = "gov_verification") -> bool:
+    # The frontend records consent under "aadhaar_verification"; keep the old
+    # "gov_verification" purpose working too.
+    CONSENT_PURPOSES = ("aadhaar_verification", "gov_verification")
+
+    def verify_consent(self, user_id: str, consent_type: str = "aadhaar_verification") -> bool:
         """Check if user has granted explicit consent for government API verification."""
+        purposes = {consent_type, *self.CONSENT_PURPOSES}
         consent = self.db.query(ConsentRecord).filter(
             ConsentRecord.user_id == user_id,
-            ConsentRecord.purpose == consent_type,
+            ConsentRecord.purpose.in_(purposes),
+            ConsentRecord.granted.is_(True),
             ConsentRecord.revoked_at.is_(None)
         ).first()
         return consent is not None
