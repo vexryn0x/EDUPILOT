@@ -100,3 +100,54 @@ async def test_auto_verification_engine(mock_db):
         assert res['verification_status'] in ["auto_approved", "needs_review"]
         assert res['gov_api_verified'] is True
         assert app.state in ["verified", "pending_verification"]
+
+
+# --------------------------------------------------------------------------- #
+# Real-world OCR text (noisy, Hindi labels, masked numbers, VID lines)
+# --------------------------------------------------------------------------- #
+from app.verification.parsers import verhoeff_valid, mask_aadhaar
+
+
+def test_verhoeff_checksum():
+    assert verhoeff_valid("491873625102")
+    assert not verhoeff_valid("491873625103")
+
+
+def test_aadhaar_parser_noisy_hindi_ocr():
+    text = "भारत सरकार\nRahul Sharma\nजन्म तिथि/DOB: 15-08-2003\nपुरुष/ MALE\n4918 7362 51O2"
+    res = AadhaarParser().parse(text, ocr_confidence=0.7)
+    assert res['extracted_fields']['aadhaar_number'] == "491873625102"
+    assert res['extracted_fields']['dob'] == "15/08/2003"
+    assert res['overall_confidence'] >= 0.85
+
+
+def test_aadhaar_parser_ignores_vid_and_masked():
+    text = "VID : 9123 4567 8901 2345\nXXXX XXXX 5102"
+    res = AadhaarParser().parse(text, ocr_confidence=0.9)
+    assert res['extracted_fields']['aadhaar_number'] == "XXXXXXXX5102"
+
+
+def test_aadhaar_parser_no_number_gives_message():
+    res = AadhaarParser().parse("Sample Document Text\nName: Test User", 0.95)
+    assert res['extracted_fields']['aadhaar_number'] is None
+    assert res['message']
+
+
+def test_mask_aadhaar():
+    assert mask_aadhaar("491873625102") == "XXXX XXXX 5102"
+
+
+def test_caste_parser_st_with_boilerplate():
+    text = ("The Scheduled Castes and Scheduled Tribes Orders (Amendment) Act 1976 "
+            "... belongs to Scheduled Tribe")
+    assert CasteCertificateParser().parse(text, 0.8)['extracted_fields']['caste_category'] == "ST"
+
+
+def test_caste_parser_maharashtra_nt():
+    res = CasteCertificateParser().parse("Caste Certificate ... belongs to NT (C) category", 0.8)
+    assert res['extracted_fields']['caste_category'] == "NT-C"
+
+
+def test_income_parser_rupee_format():
+    res = IncomeCertificateParser().parse("Income Certificate\nAnnual income is Rs. 1,45,000/-", 0.8)
+    assert res['extracted_fields']['annual_income'] == 145000.0

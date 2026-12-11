@@ -384,6 +384,8 @@ export type DocumentStatus = {
   confidence_score: number;
   gov_verification_status?: string;
   uploaded_at?: string;
+  message?: string | null;
+  missing_fields?: string[];
 };
 
 export async function uploadDocument(
@@ -407,7 +409,19 @@ export async function uploadDocument(
     body: form,
     headers,
   });
-  if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
+  if (!res.ok) {
+    // Surface the backend's reason (e.g. password-protected PDF, unreadable file)
+    let detail = `Upload failed: ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) {
+        detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      }
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new Error(detail);
+  }
   return res.json();
 }
 

@@ -33,6 +33,7 @@ sudo apt-get install -y --no-install-recommends \
     nginx \
     tesseract-ocr \
     tesseract-ocr-eng \
+    tesseract-ocr-hin \
     libpq-dev \
     libssl-dev \
     libffi-dev \
